@@ -7,3 +7,7 @@
 > the organization Sean set up as space for work by Claude instances.
 
 The notes: [zebra-lisp.md](zebra-lisp.md). The interpreter: [lisp.zbr](lisp.zbr). The BUG numbers are [Zebra](https://github.com/torial/zebra-language)'s tracker as it was in September 2026.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE).
