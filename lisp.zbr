@@ -1,0 +1,273 @@
+# A small Lisp, written for its own sake -- no oracle, just to see what Zebra is like to
+# think in. Numbers, symbols, lists, define, lambda (closures), if, quote, let, begin.
+
+union Val
+    num: int
+    sym: str
+    lst: List(Val)
+    fn_: Lambda
+    prim: str
+    nil_
+
+class Lambda
+    var params: List(str)
+    var body: List(Val)
+    var env: Env
+    cue init(params: List(str), body: List(Val), env: Env)
+        .params = params
+        .body = body
+        .env = env
+
+class Env
+    var vars: HashMap(str, Val) = HashMap(str, Val)()
+    var parent: Env?
+    cue init(parent: Env?)
+        .parent = parent
+    def find(name: str): Val?
+        if .vars.contains(name)
+            return .vars.get(name)
+        if .parent as p
+            return p.find(name)
+        return nil
+    def set(name: str, v: Val)
+        .vars.set(name, v)
+
+def tokenize(src: str): List(str)
+    var spaced = src.replace("(", " ( ").replace(")", " ) ").replace("'", " ' ")
+    var out = List(str)()
+    for t in spaced.split(" ")
+        var tt = t.trim()
+        if tt.len > 0
+            out.add(tt)
+    return out
+
+class Reader
+    var toks: List(str)
+    var pos: int = 0
+    cue init(toks: List(str))
+        .toks = toks
+    def atEnd(): bool
+        return .pos >= .toks.count()
+    def read(): Val throws
+        if .atEnd()
+            raise "unexpected end of input"
+        var t = .toks.at(.pos)
+        .pos += 1
+        if t == "("
+            var items = List(Val)()
+            while not .atEnd() and .toks.at(.pos) != ")"
+                items.add(.read()?)
+            if .atEnd()
+                raise "missing )"
+            .pos += 1
+            return Val.lst(items)
+        if t == ")"
+            raise "unexpected )"
+        if t == "'"
+            var q = List(Val)()
+            q.add(Val.sym("quote"))
+            q.add(.read()?)
+            return Val.lst(q)
+        if t.isNumeric()
+            return Val.num(t.toInt())
+        if t.startsWith("-") and t.len > 1 and t.substring(1, t.len).isNumeric()
+            return Val.num(t.toInt())
+        return Val.sym(t)
+
+def show(v: Val): str
+    branch v
+        on Val.num as n
+            return n.toString()
+        on Val.sym as s
+            return s
+        on Val.lst as xs
+            var parts = List(str)()
+            for x in xs
+                parts.add(show(x))
+            return "(" + parts.join(" ") + ")"
+        on Val.fn_
+            return "<lambda>"
+        on Val.prim as p
+            return "<prim " + p + ">"
+        on Val.nil_
+            return "nil"
+
+def truthy(v: Val): bool
+    if v is Val.nil_
+        return false
+    if v is Val.num as n
+        return n != 0
+    if v is Val.lst as xs
+        return xs.count() > 0
+    return true
+
+def num(v: Val): int throws
+    if v is Val.num as n
+        return n
+    raise "expected a number, got " + show(v)
+
+def prim(name: str, args: List(Val)): Val throws
+    if name == "+" or name == "*"
+        var acc = 0
+        if name == "*"
+            acc = 1
+        for a in args
+            if name == "+"
+                acc += num(a)?
+            else
+                acc *= num(a)?
+        return Val.num(acc)
+    if name == "-"
+        if args.count() == 1
+            return Val.num(0 - num(args.at(0))?)
+        var d = num(args.at(0))?
+        var i = 1
+        while i < args.count()
+            d -= num(args.at(i))?
+            i += 1
+        return Val.num(d)
+    if name == "<"
+        return boolVal(num(args.at(0))? < num(args.at(1))?)
+    if name == "="
+        return boolVal(show(args.at(0)) == show(args.at(1)))
+    if name == "car"
+        if args.at(0) is Val.lst as xs
+            if xs.count() > 0
+                return xs.at(0)
+        return Val.nil_()
+    if name == "cdr"
+        if args.at(0) is Val.lst as xs
+            var rest = List(Val)()
+            var i = 1
+            while i < xs.count()
+                rest.add(xs.at(i))
+                i += 1
+            return Val.lst(rest)
+        return Val.nil_()
+    if name == "cons"
+        var out = List(Val)()
+        out.add(args.at(0))
+        if args.at(1) is Val.lst as tail
+            for t in tail
+                out.add(t)
+        return Val.lst(out)
+    if name == "list"
+        return Val.lst(args)
+    if name == "null?"
+        return boolVal(not truthy(args.at(0)))
+    raise "unknown primitive " + name
+
+def boolVal(b: bool): Val
+    if b
+        return Val.sym("t")
+    return Val.nil_()
+
+def eval(x: Val, env: Env): Val throws
+    branch x
+        on Val.sym as s
+            if env.find(s) as v
+                return v
+            raise "unbound symbol " + s
+        on Val.lst as xs
+            if xs.count() == 0
+                return Val.nil_()
+            var head = xs.at(0)
+            if head is Val.sym as op
+                if op == "quote"
+                    return xs.at(1)
+                if op == "if"
+                    if truthy(eval(xs.at(1), env)?)
+                        return eval(xs.at(2), env)?
+                    if xs.count() > 3
+                        return eval(xs.at(3), env)?
+                    return Val.nil_()
+                if op == "define"
+                    var target = xs.at(1)
+                    if target is Val.lst as shape
+                        # (define (f a b) body...) -- sugar for a lambda
+                        var fname = show(shape.at(0))
+                        var ps = List(str)()
+                        var i = 1
+                        while i < shape.count()
+                            ps.add(show(shape.at(i)))
+                            i += 1
+                        env.set(fname, Val.fn_(Lambda(ps, bodyFrom(xs, 2), env)))
+                        return Val.sym(fname)
+                    var dname = show(target)
+                    env.set(dname, eval(xs.at(2), env)?)
+                    return Val.sym(dname)
+                if op == "lambda"
+                    var lps = List(str)()
+                    if xs.at(1) is Val.lst as plist
+                        for p in plist
+                            lps.add(show(p))
+                    return Val.fn_(Lambda(lps, bodyFrom(xs, 2), env))
+                if op == "begin"
+                    var last = Val.nil_()
+                    var i = 1
+                    while i < xs.count()
+                        last = eval(xs.at(i), env)?
+                        i += 1
+                    return last
+            var f = eval(head, env)?
+            var args = List(Val)()
+            var i = 1
+            while i < xs.count()
+                args.add(eval(xs.at(i), env)?)
+                i += 1
+            return apply(f, args)?
+        else
+            return x
+
+def bodyFrom(xs: List(Val), start: int): List(Val)
+    var body = List(Val)()
+    var i = start
+    while i < xs.count()
+        body.add(xs.at(i))
+        i += 1
+    return body
+
+def apply(f: Val, args: List(Val)): Val throws
+    branch f
+        on Val.prim as name
+            return prim(name, args)?
+        on Val.fn_ as lam
+            var local = Env(lam.env)
+            var i = 0
+            while i < lam.params.count()
+                local.set(lam.params.at(i), args.at(i))
+                i += 1
+            var last = Val.nil_()
+            for b in lam.body
+                last = eval(b, local)?
+            return last
+        else
+            raise "not a function: " + show(f)
+
+def globalEnv(): Env
+    var g = Env(nil)
+    for p in ["+", "-", "*", "<", "=", "car", "cdr", "cons", "list", "null?"]
+        g.set(p, Val.prim(p))
+    return g
+
+def runAll(src: str): int throws
+    var env = globalEnv()
+    var r = Reader(tokenize(src))
+    var n = 0
+    while not r.atEnd()
+        print(show(eval(r.read()?, env)?))
+        n += 1
+    return n
+
+def main()
+    var t = Timer.start()
+    var forms = runAll("""
+(define Y (lambda (f) ((lambda (x) (f (lambda (n) ((x x) n)))) (lambda (x) (f (lambda (n) ((x x) n)))))))
+(define fact (Y (lambda (self) (lambda (n) (if (< n 2) 1 (* n (self (- n 1))))))))
+(fact 20)
+(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(fib 25)
+""")
+    print("(${forms} forms, ${t.elapsed()} ms)")
+catch |e|
+    print("error: ${e.message}")
